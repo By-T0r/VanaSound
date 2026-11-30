@@ -27,7 +27,7 @@ https://github.com/user-attachments/assets/97dad92d-e125-48c0-af52-993ed95d8abe
 
 ## Ambient sound fix
 
-[Watch the bee comparison with sound (40 seconds, MP4)](media/ambient-sound-fix.mp4)
+https://github.com/user-attachments/assets/9a78b54c-17e4-4421-92cd-cbaa4e18e5f3
 
 Listen to the background ambience on the two approaches. On the first, VanaSound is loaded. The bees start buzzing and the ambience continues underneath. The player then walks away and unloads the plugin. On the second approach, the buzzing triggers a fade in the ambience. The ambient loop is long, so it takes a while to return.
 
