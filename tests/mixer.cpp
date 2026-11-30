@@ -1,3 +1,4 @@
+#include <fstream>
 #include "../src/VanaSound.cpp"
 #include <cassert>
 #include <vector>
@@ -17,7 +18,32 @@ struct Running {
         } return 0;
     }
 };
+// Offline image fixtures contain native code and operands but no active sound pool.
+int mapped_layout(const char* file) {
+    std::ifstream input(file,std::ios::binary);
+    std::vector<uint8_t> sample{std::istreambuf_iterator<char>(input),{}};
+    assert(sample.size()>0x1000);
+    auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(sample.data());
+    assert(dos->e_magic==IMAGE_DOS_SIGNATURE && dos->e_lfanew>0 && dos->e_lfanew<0x800);
+    auto nt=reinterpret_cast<const IMAGE_NT_HEADERS32*>(sample.data()+dos->e_lfanew);
+    const bool phoenix=nt->FileHeader.TimeDateStamp==0x6ac37846;
+    assert(phoenix || nt->FileHeader.TimeDateStamp==0x6ae818b4);
+    auto base=nt->OptionalHeader.ImageBase;
+    auto image=static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(base),nt->OptionalHeader.SizeOfImage,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    assert(image && sample.size()<=nt->OptionalHeader.SizeOfImage);
+    std::memcpy(image,sample.data(),sample.size());
+    const uint32_t poolField=phoenix?0x6690c8:0x66a280;
+    put32(image+poolField,base+0x700004);put32(image+0x700000,20);
+    uintptr_t pool=0;
+    bool ok=validate(base,pool);
+    assert(ok && audioSites.pool==poolField && audioSites.soundEnabled==(phoenix?0x4638f5u:0x464aa5u));
+    assert(audioSites.request==0x36f50 && audioSites.ui==0x36f00 && audioSites.volume==0x38470);
+    for(size_t id=0;id<14;++id) assert(audioSites.uiCalls[id]==0x37b82+96*id);
+    assert(VirtualFree(image,0,MEM_RELEASE));
+    return 0;
+}
 int main(int argc,char** argv) {
+    if(argc==3 && !std::strcmp(argv[1],"--mapped")) return mapped_layout(argv[2]);
     assert(argc==3); module=GetModuleHandleW(nullptr);
     LONG value=0;
     auto settings=std::filesystem::path(argv[1]).parent_path()/(L"settings-test-"+std::to_wstring(GetCurrentProcessId())+L".cfg");
@@ -40,30 +66,64 @@ int main(int argc,char** argv) {
     assert(parse_gain("0",value)&&value==0); assert(parse_gain("100",value)&&value==100);
     for(auto text:{"", "101", "-1", "50x", "50 ", "99999999"}) assert(!parse_gain(text,value));
     assert(scaled(-1,100)==-1 && scaled(150,100)==150 && scaled(127,50)==64 && scaled(127,0)==0);
-    auto image=static_cast<uint8_t*>(VirtualAlloc(nullptr,0xC15000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)); assert(image);
+    struct Reference {uint32_t timestamp,size,soundEnabled,pool,policyDelta;};
+    constexpr Reference reference[]={{0x6ac37846,0xc15000,0x4638f5,0x6690c8,0},{0x6ae818b4,0xc17000,0x464aa5,0x66a280,0x1610}};
+    const auto& selected=reference[std::atoi(argv[2])];
+    auto image=static_cast<uint8_t*>(VirtualAlloc(nullptr,selected.size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)); assert(image);
     clientBase=reinterpret_cast<uintptr_t>(image);
-    const auto& selected=profiles[std::atoi(argv[2])];
     auto dos=reinterpret_cast<IMAGE_DOS_HEADER*>(image); dos->e_magic=IMAGE_DOS_SIGNATURE; dos->e_lfanew=0x100;
     auto nt=reinterpret_cast<IMAGE_NT_HEADERS32*>(image+0x100);
     nt->Signature=IMAGE_NT_SIGNATURE; nt->FileHeader.Machine=IMAGE_FILE_MACHINE_I386;
     nt->FileHeader.TimeDateStamp=selected.timestamp; nt->OptionalHeader.SizeOfImage=selected.size;
+    nt->FileHeader.SizeOfOptionalHeader=sizeof(IMAGE_OPTIONAL_HEADER32);nt->OptionalHeader.Magic=IMAGE_NT_OPTIONAL_HDR32_MAGIC;
+    nt->FileHeader.NumberOfSections=2;
+    auto sec=IMAGE_FIRST_SECTION(nt);
+    std::memcpy(sec->Name,".text",5);sec->Characteristics=IMAGE_SCN_MEM_EXECUTE;sec->VirtualAddress=0x1000;sec->Misc.VirtualSize=0x330000;
+    ++sec;sec->Characteristics=IMAGE_SCN_MEM_WRITE;sec->VirtualAddress=0x340000;sec->Misc.VirtualSize=selected.size-0x340000;
     for(const auto& site:nativeSites) std::memcpy(image+site.rva+selected.policyDelta,site.bytes,site.size);
-    const uint8_t continuation[]={0x89,0x86,0xE0,1,0,0,0xC7,0x86,0xE4,1,0,0,0,0,0x40,0x40,0x5F,0x5E,0x5B,0xC2,8,0};
-    std::memcpy(image+0x36404,continuation,sizeof(continuation));
-    put32(image+selected.pool,static_cast<uint32_t>(clientBase+0x700004));
-    put32(image+0x700000,20); uintptr_t pool=0;
-    assert(validate(clientBase,pool) && profile==&selected && pool==clientBase+0x700004);
-    put32(image+0x700000,32); assert(!validate(clientBase,pool)); put32(image+0x700000,20);
-    for(const auto& site:nativeSites) {
-        image[site.rva+selected.policyDelta]^=1; assert(!validate(clientBase,pool)); image[site.rva+selected.policyDelta]^=1;
+    auto put=[&](size_t at,std::initializer_list<uint8_t> data){std::copy(data.begin(),data.end(),image+at);};
+    auto alloc=0x24b9e6+selected.policyDelta;
+    put(alloc+0x4b,{0x89,0x3d});put(alloc+0x51,{0xeb,6,0x89,0x2d});
+    put32(image+alloc+0x4d,clientBase+selected.pool);put32(image+alloc+0x55,clientBase+selected.pool);
+    put32(image+selected.pool,clientBase+0x700004);put32(image+0x700000,20);
+    put(0x363fd,{0x50,0x52});call_at(image,0x363ff,0x36f50);
+    std::memcpy(image+0x36404,continuation,sizeof continuation);
+    put(0x36f50,{0xa0});put32(image+0x36f51,clientBase+selected.soundEnabled);put(0x36f55,{0x56,0x84,0xc0,0x8b,0xf1,0x74,0x3a});
+    put(0x3700c,{0x8d,0x4c,0x24,4,0x50,0x51,0x8b,0xce});call_at(image,0x37014,0x36f50);put(0x37019,{0x5e,0x83,0xc4,0x10,0xc2,0x18,0});
+    put(0x36706,{0x8b,0x96,0xe0,1,0,0,0x6a,0,0x50,0x52});call_at(image,0x36710,0x38470);put(0x36715,{0x83,0xc4,0xc,0x32,0xc0,0x5e,0x83,0xc4,0x20,0xc3});
+    std::memcpy(image+0x38470,volumePrefix,8);std::memcpy(image+0x36f00,uiPrefix,8);call_at(image,0x36f36,0x36f50);put(0x36f3b,{0x83,0xc4,0x10,0xc2,8,0});
+    const char ids[][5]={"0001","0002","0003","0004","0006","0005","0009","0010","0011","0013","0014","0015","0016","0039"};
+    for (unsigned i=0;i<14;++i) {
+        auto site=0x37b82+i*96;image[site-66]=0x68;std::memcpy(image+site-65,ids[i],4);
+        put(site-5,{0x50,0x6a,0x40,0x8b,0xce});call_at(image,site,0x36f00);put(site+5,{0x5e,0x59,0xc3});
     }
-    image[0x36404]=0xE9; assert(!validate(clientBase,pool)); image[0x36404]=0x89;
-    nt->FileHeader.TimeDateStamp^=1; assert(!validate(clientBase,pool)); nt->FileHeader.TimeDateStamp^=1;
+    uintptr_t pool=0;
+    assert(validate(clientBase,pool) && pool==clientBase+0x700004);
+    assert(audioSites.spatialCall==0x363ff && audioSites.secondaryCall==0x37014 && audioSites.updateCall==0x36710);
+    put32(image+0x700000,32);assert(!validate(clientBase,pool));put32(image+0x700000,20);
+    for(const auto& site:nativeSites) {
+        image[site.rva+selected.policyDelta]^=1;assert(!validate(clientBase,pool));image[site.rva+selected.policyDelta]^=1;
+    }
+    image[0x36404]^=1;assert(!validate(clientBase,pool));image[0x36404]^=1;
+    nt->FileHeader.TimeDateStamp^=1;assert(!validate(clientBase,pool));nt->FileHeader.TimeDateStamp^=1;
+    // A duplicate UI sound ID must fail even when the raw total remains fourteen.
+    std::memcpy(image+0x37be2-65,"0001",4);assert(!validate(clientBase,pool));
+    std::memcpy(image+0x37be2-65,"0002",4);
+    assert(validate(clientBase,pool));
+    // Move mixer code independently of the allocator and keep all data addresses fixed.
+    constexpr size_t mixerStart=0x36000, mixerSize=0x3000, relocated=0x46000;
+    std::memcpy(image+relocated,image+mixerStart,mixerSize);
+    assert(!validate(clientBase,pool)); // both copies have valid internal calls
+    std::memset(image+mixerStart,0,mixerSize);
+    assert(validate(clientBase,pool));
+    assert(audioSites.request==0x46f50 && audioSites.volume==0x48470 && audioSites.spatialCall==0x463ff);
+    std::memcpy(image+mixerStart,image+relocated,mixerSize);
+    std::memset(image+relocated,0,mixerSize);
     assert(validate(clientBase,pool));
     const uint8_t request[]={0xA0,0,0,0,0,0x56,0x84,0xC0,
         0x8B,0x44,0x24,8,0x89,0x41,8,0x8B,0x44,0x24,12,0x89,0x41,12,
         0x8B,0x01,0x5E,0xC2,8,0};
-    std::memcpy(image+0x36F50,request,sizeof(request)); put32(image+0x36F51,static_cast<uint32_t>(clientBase+profile->soundEnabled));
+    std::memcpy(image+0x36F50,request,sizeof(request)); put32(image+0x36F51,static_cast<uint32_t>(clientBase+audioSites.soundEnabled));
     std::memcpy(image+0x38470,volumePrefix,8);
     auto cursor=image+0x38478;
     for(auto entry:{std::pair<int,int*>{8,&recordedVolume},{12,&recordedDuration},{4,&recordedToken}}) {
@@ -82,7 +142,7 @@ int main(int argc,char** argv) {
     const uint8_t uiArgs[]={0x83,0xC4,0x10,0xFF,0x74,0x24,8,0xFF,0x74,0x24,8};
     std::memcpy(image+0x36F08,uiArgs,sizeof(uiArgs)); call_at(image,0x36F36,0x36F50);
     const uint8_t uiEnd[]={0xC2,8,0}; std::memcpy(image+0x36F3B,uiEnd,3);
-    for(auto site:uiCallSites) {
+    for(auto site:audioSites.uiCalls) {
         const uint8_t args[]={0xFF,0x74,0x24,8,0xFF,0x74,0x24,8};
         std::memcpy(image+site-8,args,8); call_at(image,site,0x36F00); std::memcpy(image+site+5,uiEnd,3);
     }
@@ -119,7 +179,7 @@ int main(int argc,char** argv) {
     InterlockedExchange(&gainPercent,50); update(0,80,17); assert(recordedVolume==80 && recordedToken==0);
     for(LONG uiPercent:{100,50,0}) {
         InterlockedExchange(&uiGainPercent,uiPercent); InterlockedExchange(&gainPercent,0);
-        for(auto site:uiCallSites) {
+        for(auto site:audioSites.uiCalls) {
             auto ui=reinterpret_cast<UiFn>(image+site-8);
             SetLastError(4321); assert(ui(resource,64,127)==123 && GetLastError()==4321);
             assert(resource[2]==64 && resource[3]==static_cast<uint32_t>(scaled(127,uiPercent)));

@@ -8,16 +8,14 @@ using RequestFn=int (__thiscall*)(void*,void*,int);
 using UiFn=int (__thiscall*)(void*,int,int);
 UiFn originalUi=nullptr;
 void* uiTarget=nullptr;
-const uint8_t uiPrefix[]={0x83,0xEC,0x10,0x0F,0xBF,0x44,0x24,0x14};
 uint8_t installedUi[8]{};
-constexpr std::array<uint32_t,14> uiCallSites={0x37B82,0x37BE2,0x37C42,0x37CA2,0x37D02,0x37D62,0x37DC2,0x37E22,0x37E82,0x37EE2,0x37F42,0x37FA2,0x38002,0x38062};
 LONG ui_gain() { return InterlockedCompareExchange(&uiGainPercent,0,0); }
 using VolumeFn=void (__cdecl*)(int,int,int);
 RequestFn originalRequest=nullptr;
 VolumeFn originalVolume=nullptr;
 void* requestTarget=nullptr; void* volumeTarget=nullptr;
 bool hooksCreated=false;
-uint8_t requestPrefix[8]{},volumePrefix[8]{0x8B,0x54,0x24,0x04,0x85,0xD2,0x7C,0x2E};
+uint8_t requestPrefix[8]{};
 uint8_t installedRequest[8]{},installedVolume[8]{};
 LONG gain() { return InterlockedCompareExchange(&gainPercent,0,0); }
 int scaled(int volume,LONG percent) {
@@ -28,7 +26,7 @@ int scaled(int volume,LONG percent) {
 uintptr_t caller_rva(void* address) { return reinterpret_cast<uintptr_t>(address)-clientBase; }
 int __fastcall ui_hook(void* resource,void*,int pan,int volume) {
     const auto caller=caller_rva(_ReturnAddress());
-    for(auto site:uiCallSites) if(caller==site+5) {
+    for(auto site:audioSites.uiCalls) if(caller==site+5) {
         const int adjusted=scaled(volume,ui_gain());
         volume=adjusted; break;
     }
@@ -36,15 +34,15 @@ int __fastcall ui_hook(void* resource,void*,int pan,int volume) {
 }
 int __fastcall request_hook(void* resource,void*,void* pan,int volume) {
     const auto caller=caller_rva(_ReturnAddress());
-    if(caller==0x36404 || caller==0x37019) {
+    if(caller==(audioSites.spatialCall+5) || caller==(audioSites.secondaryCall+5)) {
         const int adjusted=scaled(volume,gain());
         volume=adjusted;
     }
     const int result=originalRequest(resource,pan,volume);
-    return caller==0x36404 && result==-1 ? 0 : result;
+    return caller==(audioSites.spatialCall+5) && result==-1 ? 0 : result;
 }
 void __cdecl volume_hook(int token,int volume,int duration) {
-    if(caller_rva(_ReturnAddress())==0x36715 && token>0) {
+    if(caller_rva(_ReturnAddress())==(audioSites.updateCall+5) && token>0) {
         const int adjusted=scaled(volume,gain());
         volume=adjusted;
     }
@@ -66,17 +64,17 @@ MH_STATUS disable_hooks() {
     return MH_ApplyQueued();
 }
 MH_STATUS enable_hooks() {
-    void* ui=reinterpret_cast<void*>(clientBase+0x36F00);
-    void* request=reinterpret_cast<void*>(clientBase+0x36F50);
-    void* volume=reinterpret_cast<void*>(clientBase+0x38470);
-    requestPrefix[0]=0xA0; const uint32_t flags=static_cast<uint32_t>(clientBase+profile->soundEnabled);
+    void* ui=reinterpret_cast<void*>(clientBase+audioSites.ui);
+    void* request=reinterpret_cast<void*>(clientBase+audioSites.request);
+    void* volume=reinterpret_cast<void*>(clientBase+audioSites.volume);
+    requestPrefix[0]=0xA0; const uint32_t flags=static_cast<uint32_t>(clientBase+audioSites.soundEnabled);
     std::memcpy(requestPrefix+1,&flags,4); requestPrefix[5]=0x56; requestPrefix[6]=0x84; requestPrefix[7]=0xC0;
     if(!hooksCreated) {
-        for(auto site:uiCallSites) if(!direct_call(clientBase+site,reinterpret_cast<uintptr_t>(ui))) return MH_ERROR_UNSUPPORTED_FUNCTION;
+        for(auto site:audioSites.uiCalls) if(!direct_call(clientBase+site,reinterpret_cast<uintptr_t>(ui))) return MH_ERROR_UNSUPPORTED_FUNCTION;
         if(!bytes_equal(ui,uiPrefix) || !bytes_equal(request,requestPrefix) || !bytes_equal(volume,volumePrefix) ||
-           !direct_call(clientBase+0x363FF,reinterpret_cast<uintptr_t>(request)) ||
-           !direct_call(clientBase+0x37014,reinterpret_cast<uintptr_t>(request)) ||
-           !direct_call(clientBase+0x36710,reinterpret_cast<uintptr_t>(volume))) return MH_ERROR_UNSUPPORTED_FUNCTION;
+           !direct_call(clientBase+audioSites.spatialCall,reinterpret_cast<uintptr_t>(request)) ||
+           !direct_call(clientBase+audioSites.secondaryCall,reinterpret_cast<uintptr_t>(request)) ||
+           !direct_call(clientBase+audioSites.updateCall,reinterpret_cast<uintptr_t>(volume))) return MH_ERROR_UNSUPPORTED_FUNCTION;
         auto status=MH_Initialize(); if(status!=MH_OK) return status;
         status=MH_CreateHook(request,reinterpret_cast<void*>(request_hook),reinterpret_cast<void**>(&originalRequest));
         if(status!=MH_OK) { MH_Uninitialize(); return status; }

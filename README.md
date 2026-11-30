@@ -1,85 +1,50 @@
 # VanaSound
 
-VanaSound adds independent **Sound Effects** and **Interface Sounds** volume controls to Final Fantasy XI through Ashita v4. It also includes a fix for an invalid sound handle bug.
-
-Open the settings panel with `/vsound` or `/vanasound`.
-
-## Demonstration
-
-https://github.com/user-attachments/assets/97dad92d-e125-48c0-af52-993ed95d8abe
-
-Play the video above to see the controls and hear the volume changes.
-
-## Features
-
-- Separate sliders for sound effects and interface sounds.
-- Volume range from 0% to 100%, with both channels defaulting to 50%.
-- Saved settings restored automatically between sessions.
-- A compact panel that scales with the game display.
-- An integrated invalid sound handle fix, enabled automatically.
+VanaSound gives Final Fantasy XI players on Ashita v4 separate volume controls for sound effects and menu sounds. It also fixes a game audio bug that can cause background ambience to fade when another sound starts.
 
 ## Installation
 
-1. Download `VanaSound-v0.62.zip` from the [latest release](https://github.com/By-T0r/VanaSound/releases/latest).
-2. Extract it into your Ashita directory. The ZIP places `VanaSound.dll` inside `plugins`.
-3. Load it with `/load vanasound`, or add that command to your startup script.
-4. Open the panel with `/vsound`.
+1. Download the plugin ZIP from the [latest release](https://github.com/By-T0r/VanaSound/releases/latest).
+2. Extract it into your Ashita directory so that `VanaSound.dll` is in `plugins`.
+3. Run `/load vanasound`, then `/vsound` to open the mixer. To load the plugin at startup, add `/load vanasound` to your startup script.
 
-## Controls
+## Volume controls
+
+Both sliders range from 0% to 100% and start at 50%. Drag a slider to hear the change. Releasing it saves the setting for your next session. **Restore Defaults** returns both sliders to 50%.
 
 | Command | Action |
 | --- | --- |
-| `/vsound` | Open or close the panel |
+| `/vsound` | Open or close the mixer |
 | `/vsound sfx 50` | Set sound effects to 50% |
 | `/vsound ui 50` | Set interface sounds to 50% |
 | `/vsound status` | Show both volume settings |
 
-`/vanasound` supports the same subcommands.
+You can also use `/vanasound` for any of these commands. The Sound Effects slider covers positional sounds, including many combat effects. Some sounds already playing keep their previous volume until the game updates them or they finish. Music uses the game's own volume control.
 
-**Restore Defaults** sets both channels to 50%. Slider changes take effect during dragging and are saved when the slider is released.
+**Mixer demo** — Listen to the two channels as their sliders move.
 
-## Invalid sound handle fix
+https://github.com/user-attachments/assets/97dad92d-e125-48c0-af52-993ed95d8abe
 
-### For players
+## Ambient sound fix
 
-During busy scenes with many sounds playing at once, this bug can cause an abrupt interruption of ambient audio or other active sounds. Ambient interruptions can be particularly noticeable: a long ambient sound may take a while to return after being cut off.
+[Watch the bee comparison with sound (40 seconds, MP4)](media/ambient-sound-fix.mp4)
 
-VanaSound includes an automatic correction for the invalid sound handle involved in this bug. There is nothing to configure or toggle.
+Listen to the background ambience on the two approaches. On the first, VanaSound is loaded. The bees start buzzing and the ambience continues underneath. The player then walks away and unloads the plugin. On the second approach, the buzzing triggers a fade in the ambience. The ambient loop is long, so it takes a while to return.
 
-This addresses a specific cause of sound interruptions. It does not prevent every possible audio cutoff or increase the number of sounds the game can play simultaneously.
+The fix is active whenever VanaSound is loaded. In one game audio routine, a failed playback request can return `-1`, which the game then stores as a sound handle. VanaSound converts that specific result to the empty handle (`0`) before it is stored. The game retains its original limit on simultaneous sounds.
 
-### Technical details
+## Compatibility
 
-The affected element playback path can receive `-1` from the native playback request and store it in the element's sound handle field.
-
-VanaSound intercepts the playback request and converts **only a return value of `-1` from that specific caller to `0`**, before the native caller stores it. Zero represents the empty handle state used by this path.
-
-Other callers retain their original return values. Within the corrected path, zero, valid handles and other negative values are left unchanged.
-
-The correction shares the mixer's playback hook. It does not expand the voice pool, modify cache management or change voice selection policies.
-
-## Compatibility and limitations
-
-Requires **Ashita v4, x86 plugin interface 4.30**, and a supported FFXI client build. Initialization checks the client profile and relevant native instructions; unsupported builds and conflicting patches are rejected.
-
-- Music volume is not controlled.
-- Sound Effects covers selected native spatial playback routes, including many combat sounds. It is not an exhaustive classification of every sound asset.
-- Some already-playing sounds retain their previous volume until the game updates them or they finish.
-- The original voice capacity is preserved.
-- A small lifecycle and error log is written beside the DLL. No sound capture or research instrumentation is included.
+Requires Ashita v4 with the x86 plugin interface 4.30. Starting with 0.63, VanaSound recognizes more client builds and automatically locates the audio routines it needs. The mixer starts only when those checks pass. If loading fails, check `VanaSound.log` beside the plugin DLL.
 
 ## Building
 
-Requires Visual Studio C++ x86 tools and an external Ashita v4 SDK:
+Use the Visual Studio C++ x86 tools and an Ashita v4 SDK. The build also runs the regression tests.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File ./build.ps1 -Sdk <SDK-directory>
 ```
 
-The build runs regression tests for playback hooks, channel independence, invalid handle correction, settings persistence, client validation, Direct3D initialization and commands.
-
 ## License
 
-MIT — Copyright © 2026 By-T0r.
-
-Third-party components retain their respective licenses. See `THIRD_PARTY_NOTICES.md`.
+MIT — Copyright © 2026 By-T0r. See [third-party notices](THIRD_PARTY_NOTICES.md) for bundled components.

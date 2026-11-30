@@ -41,13 +41,13 @@ public:
     const char* GetAuthor() const override { return "By-T0r"; }
     const char* GetDescription() const override { return "Spatial and interface mixer with failed-handle correction."; }
     const char* GetLink() const override { return ""; }
-    double GetVersion() const override { return 0.62; }
+    double GetVersion() const override { return 0.63; }
     uint32_t GetFlags() const override { return static_cast<uint32_t>(Ashita::PluginFlags::UseCommands) | static_cast<uint32_t>(Ashita::PluginFlags::UseDirect3D); }
     bool Initialize(IAshitaCore* c,ILogManager*,uint32_t) override {
         core=c; if(InterlockedCompareExchange(&activeInstance,1,0)) return false;
         owns=true; clientBase=reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll")); uintptr_t pool=0;
         if(!validate(clientBase,pool)) {
-            log_state("profile_or_fix_rejected"); say("Unable to initialize. Check for incompatible sound plugins and restart."); return false;
+            log_state("profile_or_fix_rejected"); say("Audio compatibility check failed. Check the client version and other active sound plugins."); return false;
         }
         LONG saved=100;
         const auto setting=load_gain(settings_path(),saved);
