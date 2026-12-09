@@ -44,7 +44,7 @@ int mapped_layout(const char* file) {
 }
 int main(int argc,char** argv) {
     if(argc==3 && !std::strcmp(argv[1],"--mapped")) return mapped_layout(argv[2]);
-    assert(argc==3); module=GetModuleHandleW(nullptr);
+    assert(argc==3 || argc==4); module=GetModuleHandleW(nullptr);
     LONG value=0;
     auto settings=std::filesystem::path(argv[1]).parent_path()/(L"settings-test-"+std::to_wstring(GetCurrentProcessId())+L".cfg");
     DeleteFileW(settings.c_str());
@@ -158,8 +158,9 @@ int main(int argc,char** argv) {
     assert(FlushInstructionCache(GetCurrentProcess(),image,0x40000));
     auto element=reinterpret_cast<RequestFn>(image+0x363F7),spatial=reinterpret_cast<RequestFn>(image+0x3700C),other=reinterpret_cast<RequestFn>(image+0x38200);
     auto update=reinterpret_cast<VolumeFn>(image+0x36704),otherUpdate=reinterpret_cast<VolumeFn>(image+0x38100);
-    uint32_t resource[4]={123,0,0,0}; uint32_t pan=64;
+    uint32_t resource[15]={123,0,0,0}; std::memcpy(&resource[12],"SeSep",5); resource[14]=128001; uint32_t pan=64;
     assert(enable_hooks()==MH_OK);
+    scenery::current.store(std::make_shared<scenery::Ids>(scenery::Ids{2009,8008,8082,9007}));
     for(LONG percent:{100,50,0,100}) {
         InterlockedExchange(&gainPercent,percent);
         for(auto requestFn:{element,spatial}) {
@@ -169,7 +170,17 @@ int main(int argc,char** argv) {
             resource[0]=0; assert(requestFn(resource,&pan,90)==0);
             resource[0]=0xFFFFFFFE; assert(requestFn(resource,&pan,90)==-2); resource[0]=123;
         }
+        for(auto id:{2009u,2184u,2250u,8008u,8082u,9007u,9013u,9289u}) {
+            resource[14]=id;
+            for(auto requestFn:{element,spatial}) {
+                assert(requestFn(resource,&pan,127)==123 && resource[3]==127);
+                update(123,80,17); assert(recordedVolume==80);
+            }
+        }
+        resource[14]=128001;
         assert(other(resource,&pan,127)==123 && resource[3]==127);
+        update(123,80,17); assert(recordedVolume==80);
+        assert(element(resource,&pan,127)==123);
         for(int i=0;i<2;++i) {
             SetLastError(4321); update(123,80,17); assert(GetLastError()==4321);
             assert(recordedVolume==scaled(80,percent) && recordedDuration==17 && recordedToken==123);
@@ -177,6 +188,36 @@ int main(int argc,char** argv) {
         otherUpdate(123,80,17); assert(recordedVolume==80);
     }
     InterlockedExchange(&gainPercent,50); update(0,80,17); assert(recordedVolume==80 && recordedToken==0);
+    if(argc==4) {
+        // External fixture: each DAT path followed by its native mixer classification rows.
+        std::ifstream cases(argv[3]); assert(cases);
+        std::string line;
+        size_t zones=0,checks=0;
+        while(std::getline(cases,line)) {
+            if(line.starts_with("dat ")) {
+                auto zoneIds=scenery::load(line.c_str()+4);
+                if(!zoneIds) std::fprintf(stderr,"Could not read %s\n",line.c_str()+4);
+                assert(zoneIds);
+                scenery::current.store(zoneIds);
+                ++zones;
+                continue;
+            }
+            unsigned id=0,keep=0;
+            assert(zones && std::sscanf(line.c_str(),"%u %u",&id,&keep)==2);
+            resource[14]=id;
+            for(auto start:{element,spatial}) for(LONG share:{0,100}) {
+                InterlockedExchange(&gainPercent,share);
+                assert(start(resource,&pan,127)==123);
+                assert(resource[3]==static_cast<uint32_t>(keep ? 127 : scaled(127,share)));
+                update(123,80,17);
+                assert(recordedVolume==(keep ? 80 : scaled(80,share)));
+                checks+=2;
+            }
+        }
+        assert(checks && zones);
+        std::printf("PASS: %zu DATs; %zu start and update checks\n",zones,checks);
+        resource[14]=128001;
+    }
     for(LONG uiPercent:{100,50,0}) {
         InterlockedExchange(&uiGainPercent,uiPercent); InterlockedExchange(&gainPercent,0);
         for(auto site:audioSites.uiCalls) {

@@ -35,13 +35,34 @@ std::filesystem::path settings_path(bool ui=false) {
 #include "Settings.h"
 class Mixer final: public IPlugin {
     IAshitaCore* core=nullptr; bool owns=false,ready=false,windowOpen=false; bool dirty[2]={false,false};
+    uint16_t soundZone=0;
+    ULONGLONG retryAt=0;
+    void refresh_scenery() {
+        auto* party=core->GetMemoryManager()->GetParty();
+        const uint16_t zone=party->GetMemberIsActive(0) ? party->GetMemberZone(0) : 0;
+        if(zone!=soundZone) {
+            scenery::current.store(nullptr);
+            soundZone=zone;
+            retryAt=0;
+        }
+        if(!zone || retryAt==ULLONG_MAX || GetTickCount64()<retryAt) return;
+        retryAt=GetTickCount64()+2000;
+        char path[32768]{};
+        const uint32_t fileId=zone<256 ? 100u+zone : 0x147B3u+zone-256;
+        core->GetResourceManager()->GetFilePath(fileId,path,sizeof path);
+        if(!path[0] || path[sizeof path-1]) return;
+        if(auto ids=scenery::load(path)) {
+            scenery::current.store(std::move(ids));
+            retryAt=ULLONG_MAX;
+        }
+    }
     void say(const char* text) { if(core) core->GetChatManager()->Writef(207,false,"[VanaSound] %s",text); }
 public:
     const char* GetName() const override { return "VanaSound"; }
     const char* GetAuthor() const override { return "By-T0r"; }
     const char* GetDescription() const override { return "Spatial and interface mixer with failed-handle correction."; }
     const char* GetLink() const override { return ""; }
-    double GetVersion() const override { return 0.63; }
+    double GetVersion() const override { return 0.64; }
     uint32_t GetFlags() const override { return static_cast<uint32_t>(Ashita::PluginFlags::UseCommands) | static_cast<uint32_t>(Ashita::PluginFlags::UseDirect3D); }
     bool Initialize(IAshitaCore* c,ILogManager*,uint32_t) override {
         core=c; if(InterlockedCompareExchange(&activeInstance,1,0)) return false;
@@ -71,6 +92,7 @@ public:
         for(int i=0;i<2;++i) if(dirty[i]) persist(i!=0);
         windowOpen=false;
         const auto status=disable_hooks(); log_state("disabled",status);
+        scenery::current.store(nullptr); soundZone=0; retryAt=0;
         ready=false; owns=false; InterlockedExchange(&activeInstance,0);
     }
     ~Mixer() override { Release(); }
@@ -82,6 +104,7 @@ public:
     // Rendering is owned by Ashita's GUI manager; no device resources to allocate.
     bool Direct3DInitialize(IDirect3DDevice8*) override { return true; }
     void Direct3DPresent(const RECT*,const RECT*,HWND,const RGNDATA*) override {
+        if(ready) refresh_scenery();
         if(!ready || !windowOpen || !core || !core->GetGuiManager()) return;
         auto* gui=core->GetGuiManager();
         const auto display=gui->GetIO().DisplaySize;

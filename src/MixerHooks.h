@@ -1,5 +1,6 @@
 #pragma once
 #include <intrin.h>
+#include "Scenery.h"
 #include "../vendor/minhook/include/MinHook.h"
 
 uintptr_t clientBase=0;
@@ -32,17 +33,39 @@ int __fastcall ui_hook(void* resource,void*,int pan,int volume) {
     }
     return originalUi(resource,pan,volume);
 }
+// Only track eligible effects. A missed or colliding token leaves the update at native gain.
+volatile LONG effectTokens[2048]{};
+bool adjustable_effect(void* resource) {
+    struct Header { char signature[8]; uint32_t id; } header{};
+    const DWORD error=GetLastError();
+    const bool valid=resource && read(reinterpret_cast<uintptr_t>(resource)+0x30,header);
+    SetLastError(error);
+    if(!valid || std::memcmp(header.signature,"SeSep",5)!=0) return false;
+    switch(header.id) {
+    case 2184: // Undulating Confluence
+    case 2250: // Veridical Conflux and avatar crystals
+    case 9013: // Home Point
+    case 9289: // Planar Rift
+        return false;
+    default:
+        const auto ids=scenery::current.load();
+        return ids && !std::binary_search(ids->begin(),ids->end(),header.id);
+    }
+}
 int __fastcall request_hook(void* resource,void*,void* pan,int volume) {
     const auto caller=caller_rva(_ReturnAddress());
-    if(caller==(audioSites.spatialCall+5) || caller==(audioSites.secondaryCall+5)) {
+    const bool effect=(caller==(audioSites.spatialCall+5) || caller==(audioSites.secondaryCall+5)) && adjustable_effect(resource);
+    if(effect) {
         const int adjusted=scaled(volume,gain());
         volume=adjusted;
     }
     const int result=originalRequest(resource,pan,volume);
+    if(result>0) InterlockedExchange(&effectTokens[result % _countof(effectTokens)],effect ? result : 0);
     return caller==(audioSites.spatialCall+5) && result==-1 ? 0 : result;
 }
 void __cdecl volume_hook(int token,int volume,int duration) {
-    if(caller_rva(_ReturnAddress())==(audioSites.updateCall+5) && token>0) {
+    if(caller_rva(_ReturnAddress())==(audioSites.updateCall+5) && token>0 &&
+       InterlockedCompareExchange(&effectTokens[token % _countof(effectTokens)],0,0)==token) {
         const int adjusted=scaled(volume,gain());
         volume=adjusted;
     }
@@ -61,7 +84,9 @@ MH_STATUS disable_hooks() {
     InterlockedExchange(&gainPercent,100); InterlockedExchange(&uiGainPercent,100);
     if(!hooksCreated) return MH_OK;
     MH_QueueDisableHook(uiTarget); MH_QueueDisableHook(requestTarget); MH_QueueDisableHook(volumeTarget);
-    return MH_ApplyQueued();
+    const auto status=MH_ApplyQueued();
+    if(status==MH_OK) for(auto& token:effectTokens) InterlockedExchange(&token,0);
+    return status;
 }
 MH_STATUS enable_hooks() {
     void* ui=reinterpret_cast<void*>(clientBase+audioSites.ui);
