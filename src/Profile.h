@@ -41,17 +41,21 @@ constexpr NativeSite nativeSites[]={
 };
 
 struct AudioSites {
-    uint32_t request{}, volume{}, ui{}, spatialCall{}, secondaryCall{}, updateCall{}, soundEnabled{}, pool{};
+    uint32_t request{}, volume{}, ui{}, spatialCall{}, secondaryCall{}, updateCall{}, soundEnabled{}, pool{}, timedRamp{};
     std::array<uint32_t,14> uiCalls{};
 };
 struct AudioChecks {
-    unsigned poolLayouts{}, spatial{}, secondary{}, updates{};
+    unsigned timedRamps{}, poolLayouts{}, spatial{}, secondary{}, updates{};
     bool livePool{};
 };
 AudioSites audioSites{};
 constexpr uint8_t continuation[]={0x89,0x86,0xe0,1,0,0,0xc7,0x86,0xe4,1,0,0,0,0,0x40,0x40,0x5f,0x5e,0x5b,0xc2,8,0};
 constexpr uint8_t uiPrefix[]={0x83,0xec,0x10,0x0f,0xbf,0x44,0x24,0x14};
 constexpr uint8_t volumePrefix[]={0x8b,0x54,0x24,4,0x85,0xd2,0x7c,0x2e};
+
+// Timed, handle-selected ramp. EDI is the selector and ECX the matched slot.
+constexpr uint8_t rampSelector[]={0x3b,0xfb,0x7c,0x08,0x39,0xb9,0xc0,0,0,0,0x75,0x4b,0x3b,0xf3,0x74,0x1d,0xa1};
+constexpr uint8_t rampCalculation[]={0x8b,0x51,0x70,0xc1,0xe0,0x0c,0x2b,0xc2,0x89,0x71,0x6c,0x05,0,8,0,0,0x99,0xf7,0xfe,0x89,0x41,0x74};
 
 bool validate(uintptr_t base,uintptr_t& pool) {
     AudioChecks checks{};
@@ -109,6 +113,11 @@ bool validate(uintptr_t base,uintptr_t& pool) {
                 if(address==word(p+0x55) && writable(address,4)) {++checks.poolLayouts;result.pool=address-base;}
             }
         }
+        if(code[static_cast<size_t>(p)]==0x8b && bytes(p,rampCalculation,sizeof rampCalculation) &&
+            bytes(p-21,rampSelector,sizeof rampSelector) && writable(word(p-4),4)) {
+            ++checks.timedRamps;
+            result.timedRamp=rva(p);
+        }
         if(code[static_cast<size_t>(p)]!=0xe8) continue;
         const auto to=destination(p);
         if(!contains(to,8)) continue;
@@ -133,7 +142,7 @@ bool validate(uintptr_t base,uintptr_t& pool) {
     }
     uint32_t count=0;
     checks.livePool=checks.poolLayouts==1 && read(base+result.pool,pool) && pool>=0x10000 && read(pool-4,count) && count==20;
-    if(!checks.livePool || checks.spatial!=1 || checks.secondary!=1 || checks.updates!=1 || !sameUi ||
+    if(!checks.livePool || checks.timedRamps!=1 || checks.spatial!=1 || checks.secondary!=1 || checks.updates!=1 || !sameUi ||
         secondaryRequest!=result.request || uiRequest!=result.request ||
         !std::all_of(idCounts.begin(),idCounts.end(),[](unsigned n){return n==1;})) return false;
     audioSites=result;

@@ -62,7 +62,7 @@ public:
     const char* GetAuthor() const override { return "By-T0r"; }
     const char* GetDescription() const override { return "Spatial and interface mixer with failed-handle correction."; }
     const char* GetLink() const override { return ""; }
-    double GetVersion() const override { return 0.64; }
+    double GetVersion() const override { return 0.65; }
     uint32_t GetFlags() const override { return static_cast<uint32_t>(Ashita::PluginFlags::UseCommands) | static_cast<uint32_t>(Ashita::PluginFlags::UseDirect3D); }
     bool Initialize(IAshitaCore* c,ILogManager*,uint32_t) override {
         core=c; if(InterlockedCompareExchange(&activeInstance,1,0)) return false;

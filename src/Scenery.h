@@ -39,14 +39,14 @@ inline std::shared_ptr<const Ids> load(const char* path) {
         const auto kind=section.meta&127;
         if(kind==1) folders.push_back(section.name);
         else if(kind==0 && !folders.empty()) folders.pop_back();
-        else if(kind==61 && size>=28 && protected_folder(folders)) {
+        else if(kind==61 && protected_folder(folders)) {
             struct { char signature[8]; uint32_t id; } sound{};
-            if(!file.read(reinterpret_cast<char*>(&sound),sizeof sound)) return {};
+            if(size<sizeof section+sizeof sound || !file.read(reinterpret_cast<char*>(&sound),sizeof sound)) return {};
             if(std::memcmp(sound.signature,"SeSep",5)==0) ids->push_back(sound.id);
         }
         offset+=size;
     }
-    if(offset!=end) return {};
+    if(offset!=end || !folders.empty()) return {};
     std::sort(ids->begin(),ids->end());
     ids->erase(std::unique(ids->begin(),ids->end()),ids->end());
     return ids;

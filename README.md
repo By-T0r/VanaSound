@@ -19,7 +19,7 @@ Both sliders range from 0% to 100% and start at 50%. Drag a slider to hear the c
 | `/vsound ui 50` | Set interface sounds to 50% |
 | `/vsound status` | Show both volume settings |
 
-You can also use `/vanasound` for any of these commands. The Sound Effects slider covers positional sounds, including many combat effects. Some sounds already playing keep their previous volume until the game updates them or they finish. Music uses the game's own volume control.
+You can also use `/vanasound` for any of these commands. The Sound Effects slider covers positional sounds, including many combat effects. The slider also controls the end of casting sounds such as Cure and Protect. Some sounds already playing keep their previous volume until the game updates them or they finish. Music uses the game's own volume control.
 
 **Mixer demo** — Listen to the two channels as their sliders move.
 

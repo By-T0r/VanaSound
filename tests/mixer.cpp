@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG // This executable uses assertions as test checks, including in release builds.
+#endif
 #include <fstream>
 #include "../src/VanaSound.cpp"
 #include <cassert>
@@ -42,11 +45,61 @@ int mapped_layout(const char* file) {
     assert(VirtualFree(image,0,MEM_RELEASE));
     return 0;
 }
+void test_zone_inventory(const std::filesystem::path& path) {
+    assert(!scenery::load(path.string().c_str()));
+    std::ofstream dat(path,std::ios::binary);
+    auto section=[&](const char* tag,unsigned kind,unsigned id=0) {
+        const uint32_t meta=((id ? 2u : 1u)<<7)|kind;
+        const char padding[8]{};
+        dat.write(tag,4).write(reinterpret_cast<const char*>(&meta),4).write(padding,8);
+        if(id) dat.write("SeSep\0\0\0",8).write(reinterpret_cast<const char*>(&id),4).write(padding,4);
+    };
+    auto load=[&]{ return scenery::load(path.string().c_str()); };
+    section("zone",1);
+    uint32_t id=7000;
+    for(auto folder:{"door","lift","xdoo","effe","mode","weat","@123"}) {
+        section(folder,1); section("snd0",61,id++); section("end ",0);
+    }
+    section("even",1); section("_456",1); section("snd0",61,id++); section("end ",0); section("end ",0);
+    section("misc",1); section("snd0",61,8101); section("end ",0); section("end ",0);
+    dat.close();
+    auto ids=load();
+    assert(ids && *ids==scenery::Ids({7000,7001,7002,7003,7004,7005,7006,7007}));
+    const auto size=std::filesystem::file_size(path);
+    for(auto cut:{1u,16u,32u}) {
+        std::filesystem::resize_file(path,size-cut);
+        assert(!load());
+    }
+    dat.open(path,std::ios::binary|std::ios::trunc);
+    section("zone",1); section("lift",1); section("snd0",61); section("end ",0); section("end ",0);
+    dat.close(); assert(!load());
+    dat.open(path,std::ios::binary|std::ios::trunc);
+    section("zone",1); section("end ",0); dat.close();
+    ids=load(); assert(ids && ids->empty());
+    assert(std::filesystem::remove(path));
+}
+// Run the fixture's native interpolation through the installed bridge with
+// the same registers as the client. Include a nonzero starting level so a
+// second application of gain to the whole step would be observable.
+int scheduled_step(void* calculation,int token) {
+    int slot[30]{};
+    slot[0x70/4]=700*4096;
+    __asm {
+        mov edi,token
+        lea ecx,slot
+        mov esi,25
+        mov eax,2340
+        call calculation
+    }
+    assert(slot[0x6c/4]==25);
+    return slot[0x74/4];
+}
 int main(int argc,char** argv) {
     if(argc==3 && !std::strcmp(argv[1],"--mapped")) return mapped_layout(argv[2]);
     assert(argc==3 || argc==4); module=GetModuleHandleW(nullptr);
     LONG value=0;
     auto settings=std::filesystem::path(argv[1]).parent_path()/(L"settings-test-"+std::to_wstring(GetCurrentProcessId())+L".cfg");
+    test_zone_inventory(settings.string()+".dat");
     DeleteFileW(settings.c_str());
     assert(load_gain(settings,value)==SettingResult::Missing && value==100);
     for(LONG expected:{0,20,50,100}) {
@@ -97,9 +150,15 @@ int main(int argc,char** argv) {
         auto site=0x37b82+i*96;image[site-66]=0x68;std::memcpy(image+site-65,ids[i],4);
         put(site-5,{0x50,0x6a,0x40,0x8b,0xce});call_at(image,site,0x36f00);put(site+5,{0x5e,0x59,0xc3});
     }
+    constexpr size_t rampSite=0x31000;
+    std::memcpy(image+rampSite-21,rampSelector,sizeof rampSelector);
+    put32(image+rampSite-4,clientBase+selected.soundEnabled);
+    std::memcpy(image+rampSite,rampCalculation,sizeof rampCalculation);
     uintptr_t pool=0;
     assert(validate(clientBase,pool) && pool==clientBase+0x700004);
     assert(audioSites.spatialCall==0x363ff && audioSites.secondaryCall==0x37014 && audioSites.updateCall==0x36710);
+    assert(audioSites.timedRamp==rampSite);
+    image[rampSite-21]^=1; assert(!validate(clientBase,pool)); image[rampSite-21]^=1;
     put32(image+0x700000,32);assert(!validate(clientBase,pool));put32(image+0x700000,20);
     for(const auto& site:nativeSites) {
         image[site.rva+selected.policyDelta]^=1;assert(!validate(clientBase,pool));image[site.rva+selected.policyDelta]^=1;
@@ -154,12 +213,33 @@ int main(int argc,char** argv) {
         call_at(image,site,0x38470); const uint8_t end[]={0x83,0xC4,12,0xC3}; std::memcpy(image+site+5,end,4);
     }
     image[0x363FF]=0x90; assert(enable_hooks()==MH_ERROR_UNSUPPORTED_FUNCTION && !hooksCreated); image[0x363FF]=0xE8;
+    image[rampSite+sizeof rampCalculation]=0xc3;
     DWORD previous=0; assert(VirtualProtect(image,0x40000,PAGE_EXECUTE_READ,&previous));
     assert(FlushInstructionCache(GetCurrentProcess(),image,0x40000));
     auto element=reinterpret_cast<RequestFn>(image+0x363F7),spatial=reinterpret_cast<RequestFn>(image+0x3700C),other=reinterpret_cast<RequestFn>(image+0x38200);
     auto update=reinterpret_cast<VolumeFn>(image+0x36704),otherUpdate=reinterpret_cast<VolumeFn>(image+0x38100);
     uint32_t resource[15]={123,0,0,0}; std::memcpy(&resource[12],"SeSep",5); resource[14]=128001; uint32_t pan=64;
     assert(enable_hooks()==MH_OK);
+    scenery::current.store(std::make_shared<scenery::Ids>(scenery::Ids{2009,8008,8082,9007}));
+    // Installed detours must pass through untouched while installation is incomplete.
+    mixerActive.store(false);
+    InterlockedExchange(&gainPercent,0);
+    resource[0]=0xffffffff;
+    assert(element(resource,&pan,127)==-1 && resource[3]==127);
+    resource[0]=123;
+    mixerActive.store(true);
+    InterlockedExchange(&gainPercent,100);
+    assert(element(resource,&pan,127)==123 && resource[3]==127);
+    for(LONG p:{0,25,50,100}) {
+        InterlockedExchange(&gainPercent,p);
+        assert(scheduled_step(image+rampSite,123)==((2340*p/100-700)*4096+2048)/25);
+        for(int unknown:{-1,0,124,2171}) assert(scheduled_step(image+rampSite,unknown)==((2340-700)*4096+2048)/25);
+    }
+    InterlockedExchange(&gainPercent,0);
+    update(123,80,17); assert(recordedVolume==0);
+    scenery::current.store(nullptr);
+    assert(element(resource,&pan,127)==123 && resource[3]==127);
+    update(123,80,17); assert(recordedVolume==80 && action_ramp_level(123,2340)==2340);
     scenery::current.store(std::make_shared<scenery::Ids>(scenery::Ids{2009,8008,8082,9007}));
     for(LONG percent:{100,50,0,100}) {
         InterlockedExchange(&gainPercent,percent);
@@ -211,11 +291,12 @@ int main(int argc,char** argv) {
                 assert(resource[3]==static_cast<uint32_t>(keep ? 127 : scaled(127,share)));
                 update(123,80,17);
                 assert(recordedVolume==(keep ? 80 : scaled(80,share)));
-                checks+=2;
+                assert(action_ramp_level(123,2340)==(keep ? 2340 : 2340*share/100));
+                checks+=3;
             }
         }
         assert(checks && zones);
-        std::printf("PASS: %zu DATs; %zu start and update checks\n",zones,checks);
+        std::printf("PASS: %zu DATs; %zu start, volume update and ramp checks\n",zones,checks);
         resource[14]=128001;
     }
     for(LONG uiPercent:{100,50,0}) {
