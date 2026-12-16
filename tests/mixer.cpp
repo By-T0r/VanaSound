@@ -30,7 +30,7 @@ int mapped_layout(const char* file) {
     assert(dos->e_magic==IMAGE_DOS_SIGNATURE && dos->e_lfanew>0 && dos->e_lfanew<0x800);
     auto nt=reinterpret_cast<const IMAGE_NT_HEADERS32*>(sample.data()+dos->e_lfanew);
     const bool phoenix=nt->FileHeader.TimeDateStamp==0x6ac37846;
-    assert(phoenix || nt->FileHeader.TimeDateStamp==0x6ae818b4);
+
     auto base=nt->OptionalHeader.ImageBase;
     auto image=static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(base),nt->OptionalHeader.SizeOfImage,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     assert(image && sample.size()<=nt->OptionalHeader.SizeOfImage);
@@ -164,7 +164,7 @@ int main(int argc,char** argv) {
         image[site.rva+selected.policyDelta]^=1;assert(!validate(clientBase,pool));image[site.rva+selected.policyDelta]^=1;
     }
     image[0x36404]^=1;assert(!validate(clientBase,pool));image[0x36404]^=1;
-    nt->FileHeader.TimeDateStamp^=1;assert(!validate(clientBase,pool));nt->FileHeader.TimeDateStamp^=1;
+    nt->FileHeader.TimeDateStamp^=1;assert(validate(clientBase,pool));nt->FileHeader.TimeDateStamp^=1;
     // A duplicate UI sound ID must fail even when the raw total remains fourteen.
     std::memcpy(image+0x37be2-65,"0001",4);assert(!validate(clientBase,pool));
     std::memcpy(image+0x37be2-65,"0002",4);

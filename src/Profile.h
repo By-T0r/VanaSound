@@ -65,10 +65,9 @@ bool validate(uintptr_t base,uintptr_t& pool) {
         !read(base+dos.e_lfanew,nt) || nt.Signature!=IMAGE_NT_SIGNATURE || nt.FileHeader.Machine!=IMAGE_FILE_MACHINE_I386 ||
         nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC || nt.FileHeader.SizeOfOptionalHeader!=sizeof(IMAGE_OPTIONAL_HEADER32) ||
         nt.FileHeader.NumberOfSections>96 || nt.OptionalHeader.SizeOfImage>UINTPTR_MAX-base) return false;
-    const auto fingerprint=nt.FileHeader.TimeDateStamp;
+    // Accept client rebuilds only when the allocator, mixer callers and live pool agree.
     const auto size=nt.OptionalHeader.SizeOfImage;
-    if(!((fingerprint==0x6ac37846 && size==0xc15000) || (fingerprint==0x6ae818b4 && size==0xc17000) ||
-         (fingerprint==0x69144fb9 && size==0xbdf000))) return false;
+    if(size<sizeof nt || size>0x4000000 || nt.OptionalHeader.SizeOfHeaders>size) return false;
     std::vector<IMAGE_SECTION_HEADER> sections(nt.FileHeader.NumberOfSections);
     if(!read(base+dos.e_lfanew+sizeof nt,sections.data(),sections.size()*sizeof(IMAGE_SECTION_HEADER))) return false;
     IMAGE_SECTION_HEADER text{};
